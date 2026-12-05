@@ -1,0 +1,9 @@
+services:
+  tomatoboard:
+    build: .
+    env_file: .env
+    restart: unless-stopped
+    volumes:
+      - tomatoes:/app/data
+volumes:
+  tomatoes:
