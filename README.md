@@ -29,10 +29,12 @@ In Discord run `/setup channel:#tomatoboard source:#general required:3`. Members
 | /setup | Create the main board and allow a source |
 | /tomatoboard create | Create a named board |
 | /tomatoboard allow / block | Allow or disable a source |
-| /tomatoboard list | List boards |
+| /tomatoboard list / delete | List or delete boards |
 | /settings view | Show effective settings |
 | /settings edit main | Posting/removal thresholds, emojis, destination, enabled |
 | /settings edit appearance | Embed color and attachments |
+| /settings edit filters | Length, attachment requirement and excluded terms |
+| /settings edit tiers | Score-based embed colors, e.g. 5:#e74c3c,10:#a93226 |
 | /settings edit advanced | Mirror voting, maximum submission age |
 | /overrides channel / reset | Channel-specific thresholds and destinations |
 | /tomato submit | Author approves their own message |
@@ -45,6 +47,6 @@ Settings changes refresh existing entries. Votes on original and mirror are dedu
 
 ## Status and limitations
 
-Independent implementation, not a copy of Starboard code or documentation. Supports named boards, channel overrides, configurable voting and appearance, persistence, and basic moderation. Does not yet implement role/emoji override hierarchies, arbitrary custom filters, interactive setup wizard, or exact Starboard command compatibility. Deliberately excludes negative user rankings and reward roles for shaming people. Live Discord integration needs testing; events missed while offline are not fully replayed. Avoid posting sensitive or personal material even if the author submits it.
+Independent implementation, not a copy of Starboard code or documentation. Supports named boards, channel overrides, configurable voting and appearance, persistence, and basic moderation. Does not yet implement role/emoji override hierarchies, regex and role-based custom filters, interactive setup wizard, or exact Starboard command compatibility. Deliberately excludes negative user rankings and reward roles for shaming people. Live Discord integration needs testing; events missed while offline are not fully replayed. Avoid posting sensitive or personal material even if the author submits it.
 
 Run unit tests with `python -m unittest discover -s tests -v`. GitHub Actions checks syntax, command registration and the scoring engine.

@@ -10,7 +10,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
-from engine import Settings, settings_valid, vote_score, should_post, parse_message
+from engine import Settings, settings_valid, vote_score, should_post, parse_message, passes_filter, tier_color
 from storage import Store
 
 load_dotenv()
@@ -82,7 +82,7 @@ async def purge(guild, row):
 
 def render(message, config, score):
     text = discord.utils.escape_mentions(message.content or "")[:3900]
-    embed = discord.Embed(description=text or "(attachment)", color=config.color,
+    embed = discord.Embed(description=text or "(attachment)", color=tier_color(config,score),
                           timestamp=message.created_at)
     embed.set_author(name=message.author.display_name, icon_url=message.author.display_avatar.url)
     if config.media:
@@ -117,7 +117,7 @@ async def reconcile(guild,row):
         or destination.id == row["source"] or not store.allowed(guild.id,row["board"],row["source"])):
         await purge(guild,row)
         return
-    if not config.enabled:
+    if not config.enabled or not passes_filter(config,message.content,bool(message.attachments)):
         await remove_post(guild,row)
         return
     if (discord.utils.utcnow()-message.created_at).total_seconds() > config.max_age_hours*3600 and not row["post"]:
@@ -222,6 +222,16 @@ async def on_raw_bulk_message_delete(payload):
                     await purge(guild,row)
 
 @bot.event
+async def on_guild_channel_delete(channel):
+    async with lock:
+        for row in store.rows("SELECT * FROM entries WHERE guild=? AND (source=? OR destination=?)",
+                              (channel.guild.id,channel.id,channel.id)):
+            try:
+                await purge(channel.guild,row)
+            except discord.HTTPException:
+                log.exception("Could not remove entry after channel deletion")
+
+@bot.event
 async def on_guild_channel_update(before,after):
     if not public_channel(after):
         async with lock:
@@ -273,6 +283,21 @@ async def block(i:discord.Interaction,board:str,channel:discord.TextChannel):
             await purge(i.guild,row)
     await reply(i,"Source disabled.")
 
+@boards.command(name="delete",description="Delete a board and its copies")
+@app_commands.checks.has_permissions(manage_guild=True)
+async def delete_board(i:discord.Interaction,board:str,confirm:bool=False):
+    if not confirm:
+        raise ValueError("Set confirm to True to delete this board.")
+    await i.response.defer(ephemeral=True)
+    async with lock:
+        store.get(i.guild_id,board)
+        for row in store.rows("SELECT * FROM entries WHERE guild=? AND board=?",(i.guild_id,board)):
+            await purge(i.guild,row)
+        for table in ("sources","overrides"):
+            store.execute(f"DELETE FROM {table} WHERE guild=? AND board=?",(i.guild_id,board))
+        store.execute("DELETE FROM boards WHERE guild=? AND name=?",(i.guild_id,board))
+    await reply(i,"Board deleted.")
+
 @boards.command(name="list",description="List configured boards")
 async def list_boards(i:discord.Interaction):
     rows=store.rows("SELECT name,config FROM boards WHERE guild=?",(i.guild_id,))
@@ -281,7 +306,7 @@ async def list_boards(i:discord.Interaction):
 @settings.command(name="view",description="Show effective board settings")
 async def view_settings(i:discord.Interaction,board:str="main",channel:discord.TextChannel=None):
     s=store.get(i.guild_id,board,channel.id if channel else None)
-    await reply(i,f"Destination: <#{s.destination}>\nRequired: {s.required}\nRemove at: {s.remove_at}\nEmoji: {s.emoji}\nCounter: {s.counter_emoji or 'none'}\nColor: #{s.color:06x}\nEnabled: {s.enabled}\nMirror votes: {s.mirror_votes}\nMax age: {s.max_age_hours}h\nMedia: {s.media}")
+    await reply(i,f"Destination: <#{s.destination}>\nRequired: {s.required}\nRemove at: {s.remove_at}\nEmoji: {s.emoji}\nCounter: {s.counter_emoji or 'none'}\nColor: #{s.color:06x}\nEnabled: {s.enabled}\nMirror votes: {s.mirror_votes}\nMax age: {s.max_age_hours}h\nMedia: {s.media}\nLength: {s.min_length}–{s.max_length}\nRequire attachment: {s.require_media}\nExcluded terms configured: {bool(s.excluded_terms)}\nColor tiers: {s.tiers or 'none'}")
 
 @edit.command(name="main",description="Change threshold, emoji, or destination")
 @app_commands.checks.has_permissions(manage_guild=True)
@@ -300,6 +325,17 @@ async def edit_main(i:discord.Interaction,board:str="main",required_tomatoes:app
 @app_commands.checks.has_permissions(manage_guild=True)
 async def appearance(i:discord.Interaction,board:str="main",color:str=None,media:bool=None):
     await change(i,board,dict(color=int(color.lstrip("#"),16) if color else None,media=media))
+
+@edit.command(name="filters",description="Set content length, attachment and excluded-term filters")
+@app_commands.checks.has_permissions(manage_guild=True)
+async def filters(i:discord.Interaction,board:str="main",min_length:app_commands.Range[int,0,4000]=None,
+                  max_length:app_commands.Range[int,0,4000]=None,require_media:bool=None,excluded_terms:str=None):
+    await change(i,board,dict(min_length=min_length,max_length=max_length,require_media=require_media,excluded_terms=excluded_terms))
+
+@edit.command(name="tiers",description="Set score-based embed colors (5:#e74c3c,10:#a93226)")
+@app_commands.checks.has_permissions(manage_guild=True)
+async def tiers(i:discord.Interaction,colors:str,board:str="main"):
+    await change(i,board,dict(tiers=colors))
 
 @edit.command(name="advanced",description="Change reaction mirroring or eligibility age")
 @app_commands.checks.has_permissions(manage_guild=True)
@@ -355,6 +391,8 @@ async def submit_message(i,message,board):
     config=store.get(i.guild_id,board,message.channel.id)
     if not config.enabled or not public_channel(i.guild.get_channel(config.destination)) or config.destination==message.channel.id:
         raise ValueError("Board is unavailable.")
+    if not passes_filter(config,message.content,bool(message.attachments)):
+        raise ValueError("Message does not meet this board's filters.")
     if (discord.utils.utcnow()-message.created_at).total_seconds()>config.max_age_hours*3600:
         raise ValueError("Message is too old.")
     async with lock:
